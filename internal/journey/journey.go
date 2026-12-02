@@ -4,6 +4,7 @@ package journey
 import (
 	"time"
 
+	"fareweave/internal/cards"
 	"fareweave/internal/events"
 )
 
@@ -38,15 +39,58 @@ type cursor struct {
 	index int
 }
 
+// streamRow is one ordered assignment annotated with the continuity stream
+// key the state machine tracks and an optional card-gate issue.
+type streamRow struct {
+	row    events.Assignment
+	stream string
+	gate   string
+}
+
+// Build reconstructs journeys for taps that already carry their card
+// identity. Rows must be in the canonical Ordered order.
 func Build(rows []events.Assignment) Result {
-	result := Result{Journeys: []Journey{}, Issues: []Issue{}}
-	cards := make(map[string]cursor)
+	linked := make([]streamRow, len(rows))
+	for i, row := range rows {
+		linked[i] = streamRow{row: row, stream: row.Tap.Card}
+	}
+	return build(linked)
+}
+
+// BuildLinked reconstructs journeys while honouring card replacement links.
+// Taps on a replacement card at or after the reissue instant join the
+// original card's stream, so the inherited paid journey keeps its original
+// ID, first boarding time and transfer deadline. Taps on a retired old card
+// strictly after its reissue instant are recorded as pending-verification
+// issues and never enter a journey.
+func BuildLinked(rows []events.Assignment, links []cards.Replacement) Result {
+	linked := make([]streamRow, 0, len(rows))
 	for _, row := range rows {
+		sr := streamRow{row: row, stream: row.Tap.Card}
+		resolution := cards.Resolve(links, row.Tap.Card, row.Tap.At)
+		sr.stream = resolution.Stream
+		if resolution.Blocked {
+			sr.gate = resolution.Issue
+		}
+		linked = append(linked, sr)
+	}
+	return build(linked)
+}
+
+func build(rows []streamRow) Result {
+	result := Result{Journeys: []Journey{}, Issues: []Issue{}}
+	cursors := make(map[string]cursor)
+	for _, sr := range rows {
+		row := sr.row
 		if row.Issue != "" {
 			result.addIssue(row.Tap.ID, row.Issue)
 			continue
 		}
-		current, known := cards[row.Tap.Card]
+		if sr.gate != "" {
+			result.addIssue(row.Tap.ID, sr.gate)
+			continue
+		}
+		current, known := cursors[sr.stream]
 		if row.Tap.Kind == events.Alight {
 			if !known {
 				result.addIssue(row.Tap.ID, "missing_board")
@@ -67,7 +111,7 @@ func Build(rows []events.Assignment) Result {
 		}
 
 		if row.Tap.Paid > 0 {
-			cards[row.Tap.Card] = cursor{index: len(result.Journeys)}
+			cursors[sr.stream] = cursor{index: len(result.Journeys)}
 			result.Journeys = append(result.Journeys, Journey{
 				ID: row.Tap.ID, Card: row.Tap.Card, FirstAt: row.Tap.At,
 				ServiceDay: row.ServiceDay, Paid: row.Tap.Paid,

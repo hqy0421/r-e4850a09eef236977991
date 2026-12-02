@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"fareweave/internal/cards"
 	"fareweave/internal/catalog"
 	"fareweave/internal/events"
 	"fareweave/internal/journey"
@@ -131,6 +132,12 @@ func add(to, from Allocation) {
 // Preview replays raw evidence that belongs to the requested or an earlier
 // operating month, then subtracts the amounts already recorded in history.
 func Preview(first, cycle string, revision uint64, rows []events.Assignment, history []Snapshot) (Report, error) {
+	return PreviewLinked(first, cycle, revision, rows, history, nil)
+}
+
+// PreviewLinked is Preview with card replacement links applied so a
+// replacement card continues the original card's single paid journey.
+func PreviewLinked(first, cycle string, revision uint64, rows []events.Assignment, history []Snapshot, links []cards.Replacement) (Report, error) {
 	if !ValidCycle(cycle) {
 		return Report{}, errors.New("cycle must be YYYY-MM")
 	}
@@ -147,7 +154,7 @@ func Preview(first, cycle string, revision uint64, rows []events.Assignment, his
 			eligible = append(eligible, row)
 		}
 	}
-	built := journey.Build(eligible)
+	built := journey.BuildLinked(eligible, links)
 	report := Report{
 		Cycle: cycle, SourceRevision: revision,
 		Postings: []Posting{}, Totals: make(Allocation), Issues: built.Issues,

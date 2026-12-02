@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"fareweave/internal/cards"
 	"fareweave/internal/catalog"
 	"fareweave/internal/clearing"
 	"fareweave/internal/events"
@@ -21,6 +22,7 @@ type State struct {
 	FirstCycle string                `json:"first_cycle"`
 	Revision   uint64                `json:"revision"`
 	Catalog    catalog.Catalog       `json:"catalog"`
+	Cards      cards.Registry        `json:"cards"`
 	Taps       map[string]events.Tap `json:"taps"`
 	Closed     []clearing.Snapshot   `json:"closed"`
 }
@@ -44,7 +46,8 @@ func Open(path, firstCycle string) (*Store, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		s.state = State{
 			Format: formatVersion, FirstCycle: firstCycle, Catalog: catalog.New(),
-			Taps: make(map[string]events.Tap), Closed: []clearing.Snapshot{},
+			Cards: cards.New(),
+			Taps:  make(map[string]events.Tap), Closed: []clearing.Snapshot{},
 		}
 		if err := s.write(s.state); err != nil {
 			return nil, err
@@ -56,6 +59,10 @@ func Open(path, firstCycle string) (*Store, error) {
 	}
 	if err := json.Unmarshal(data, &s.state); err != nil {
 		return nil, fmt.Errorf("read ledger: %w", err)
+	}
+	// Ledgers written before card replacement existed have no cards section.
+	if s.state.Cards.Replacements == nil {
+		s.state.Cards.Replacements = []cards.Replacement{}
 	}
 	if s.state.Format != formatVersion || s.state.FirstCycle != firstCycle ||
 		s.state.Catalog.Aliases == nil || s.state.Catalog.Runs == nil || s.state.Taps == nil || s.state.Closed == nil {

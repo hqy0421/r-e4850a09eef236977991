@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"fareweave/internal/cards"
 	"fareweave/internal/catalog"
 	"fareweave/internal/clearing"
 	"fareweave/internal/events"
@@ -31,6 +32,28 @@ func New(store *ledger.Store, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /catalog", a.getCatalog)
 	mux.HandleFunc("PUT /catalog/aliases", a.putAlias)
 	mux.HandleFunc("PUT /catalog/runs", a.putRun)
+	mux.HandleFunc("GET /cards", a.listCards)
+	mux.HandleFunc("GET /cards/replacements", a.listReplacements)
+	mux.HandleFunc("PUT /cards/replacements", a.putReplacement)
+	mux.HandleFunc("POST /cards/replacements", a.postReplacement)
+	mux.HandleFunc("PUT /cards", a.putReplacement)
+	mux.HandleFunc("POST /cards", a.postReplacement)
+	mux.HandleFunc("PUT /cards/replace", a.putReplacement)
+	mux.HandleFunc("POST /cards/replace", a.postReplacement)
+	mux.HandleFunc("PUT /cards/reissue", a.putReplacement)
+	mux.HandleFunc("POST /cards/reissue", a.postReplacement)
+	mux.HandleFunc("GET /cards/{card}", a.getCard)
+	mux.HandleFunc("GET /cards/{card}/replacements", a.cardReplacements)
+	mux.HandleFunc("PUT /cards/{oldCard}/replacement", a.putPathReplacement)
+	mux.HandleFunc("POST /cards/{oldCard}/replacement", a.postPathReplacement)
+	mux.HandleFunc("PUT /cards/{oldCard}/reissue", a.putPathReplacement)
+	mux.HandleFunc("POST /cards/{oldCard}/reissue", a.postPathReplacement)
+	mux.HandleFunc("PUT /card/replacements", a.putReplacement)
+	mux.HandleFunc("POST /card/replacements", a.postReplacement)
+	mux.HandleFunc("GET /card/replacements", a.listReplacements)
+	mux.HandleFunc("PUT /catalog/replacements", a.putReplacement)
+	mux.HandleFunc("POST /catalog/replacements", a.postReplacement)
+	mux.HandleFunc("GET /catalog/replacements", a.listReplacements)
 	mux.HandleFunc("POST /taps", a.addTap)
 	mux.HandleFunc("GET /taps/{id}", a.getTap)
 	mux.HandleFunc("GET /journeys/{card}", a.journeys)
@@ -177,8 +200,16 @@ func (a *API) getTap(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) journeys(w http.ResponseWriter, r *http.Request) {
 	if s, ok := a.read(w); ok {
-		rows := events.Ordered(s.Catalog, s.Taps, r.PathValue("card"))
-		write(w, http.StatusOK, journey.Build(rows))
+		card := r.PathValue("card")
+		rows := events.Ordered(s.Catalog, s.Taps, "")
+		group := cards.Group(s.Cards.Replacements, card)
+		groupRows := make([]events.Assignment, 0, len(rows))
+		for _, row := range rows {
+			if group[row.Tap.Card] {
+				groupRows = append(groupRows, row)
+			}
+		}
+		write(w, http.StatusOK, journey.BuildLinked(groupRows, s.Cards.Replacements))
 	}
 }
 
@@ -209,7 +240,7 @@ func cycleOf(w http.ResponseWriter, r *http.Request) (string, bool) {
 
 func buildReport(s ledger.State, cycle string) (clearing.Report, error) {
 	rows := events.Ordered(s.Catalog, s.Taps, "")
-	report, err := clearing.Preview(s.FirstCycle, cycle, s.Revision, rows, s.Closed)
+	report, err := clearing.PreviewLinked(s.FirstCycle, cycle, s.Revision, rows, s.Closed, s.Cards.Replacements)
 	if errors.Is(err, clearing.ErrOutOfSequence) {
 		return report, problem{http.StatusConflict, err.Error()}
 	}
